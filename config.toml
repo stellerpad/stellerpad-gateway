@@ -1,0 +1,27 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[horizon]
+routing_strategy = "lowest-latency"
+health_check_interval_secs = 5
+health_check_timeout_secs = 3
+retry_count = 2
+
+[[horizon.upstreams]]
+name = "stellar-org-public"
+url = "https://horizon.stellar.org"
+
+[[horizon.upstreams]]
+name = "stellar-org-testnet"
+url = "https://horizon-testnet.stellar.org"
+
+[rpc]
+routing_strategy = "round-robin"
+health_check_interval_secs = 5
+health_check_timeout_secs = 3
+retry_count = 2
+
+[[rpc.upstreams]]
+name = "stellar-org-rpc"
+url = "https://soroban-testnet.stellar.org"
