@@ -46,28 +46,43 @@ async fn check_horizon_upstreams(state: &GatewayState) {
                 Ok(resp) => {
                     let status_code = resp.status();
                     if status_code.is_success() {
-                        if let Ok(json) = resp.json::<serde_json::Value>().await {
-                            let is_healthy = json
-                                .get("status")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s == "healthy")
-                                .unwrap_or(false);
+                        match resp.json::<serde_json::Value>().await {
+                            Ok(json) => {
+                                let is_healthy = json
+                                    .get("status")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s == "healthy")
+                                    .unwrap_or(false);
 
-                            if is_healthy {
-                                let latency = start.elapsed().as_millis() as u64;
-                                node.mark_healthy(latency);
-                                UPSTREAM_STATUS.with_label_values(&["horizon", &node.name]).set(1.0);
-                                UPSTREAM_LATENCY
-                                    .with_label_values(&["horizon", &node.name])
-                                    .set(latency as f64 / 1000.0);
-                                return;
+                                if is_healthy {
+                                    let latency = start.elapsed().as_millis() as u64;
+                                    node.mark_healthy(latency);
+                                    UPSTREAM_STATUS.with_label_values(&["horizon", &node.name]).set(1.0);
+                                    UPSTREAM_LATENCY
+                                        .with_label_values(&["horizon", &node.name])
+                                        .set(latency as f64 / 1000.0);
+                                    return;
+                                } else {
+                                    warn!(
+                                        "Horizon node {} health check returned unhealthy status: {:?}",
+                                        node.name, json.get("status")
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                let err = crate::errors::GatewayError::InvalidUpstreamResponse(format!(
+                                    "Horizon node {} health check returned invalid JSON: {}",
+                                    node.name, e
+                                ));
+                                warn!("{}", err);
                             }
                         }
+                    } else {
+                        warn!(
+                            "Horizon node {} health check returned status code {}",
+                            node.name, status_code
+                        );
                     }
-                    warn!(
-                        "Horizon node {} health check returned unhealthy or unexpected response: status {}",
-                        node.name, status_code
-                    );
                     node.mark_unhealthy();
                     UPSTREAM_STATUS.with_label_values(&["horizon", &node.name]).set(0.0);
                 }
@@ -98,29 +113,44 @@ async fn check_rpc_upstreams(state: &GatewayState) {
                 Ok(resp) => {
                     let status_code = resp.status();
                     if status_code.is_success() {
-                        if let Ok(json) = resp.json::<serde_json::Value>().await {
-                            let is_healthy = json
-                                .get("result")
-                                .and_then(|r| r.get("status"))
-                                .and_then(|s| s.as_str())
-                                .map(|s| s == "healthy")
-                                .unwrap_or(false);
+                        match resp.json::<serde_json::Value>().await {
+                            Ok(json) => {
+                                let is_healthy = json
+                                    .get("result")
+                                    .and_then(|r| r.get("status"))
+                                    .and_then(|s| s.as_str())
+                                    .map(|s| s == "healthy")
+                                    .unwrap_or(false);
 
-                            if is_healthy {
-                                let latency = start.elapsed().as_millis() as u64;
-                                node.mark_healthy(latency);
-                                UPSTREAM_STATUS.with_label_values(&["rpc", &node.name]).set(1.0);
-                                UPSTREAM_LATENCY
-                                    .with_label_values(&["rpc", &node.name])
-                                    .set(latency as f64 / 1000.0);
-                                return;
+                                if is_healthy {
+                                    let latency = start.elapsed().as_millis() as u64;
+                                    node.mark_healthy(latency);
+                                    UPSTREAM_STATUS.with_label_values(&["rpc", &node.name]).set(1.0);
+                                    UPSTREAM_LATENCY
+                                        .with_label_values(&["rpc", &node.name])
+                                        .set(latency as f64 / 1000.0);
+                                    return;
+                                } else {
+                                    warn!(
+                                        "RPC node {} health check returned unhealthy status: {:?}",
+                                        node.name, json.get("result")
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                let err = crate::errors::GatewayError::InvalidUpstreamResponse(format!(
+                                    "RPC node {} health check returned invalid JSON: {}",
+                                    node.name, e
+                                ));
+                                warn!("{}", err);
                             }
                         }
+                    } else {
+                        warn!(
+                            "RPC node {} health check returned status code {}",
+                            node.name, status_code
+                        );
                     }
-                    warn!(
-                        "RPC node {} health check returned unhealthy or unexpected response: status {}",
-                        node.name, status_code
-                    );
                     node.mark_unhealthy();
                     UPSTREAM_STATUS.with_label_values(&["rpc", &node.name]).set(0.0);
                 }
