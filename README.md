@@ -58,6 +58,7 @@ routing_strategy = "lowest-latency" # "round-robin", "lowest-latency", "failover
 health_check_interval_secs = 10
 health_check_timeout_secs = 5
 retry_count = 2
+request_timeout_secs = 30
 
 [[horizon.upstreams]]
 name = "stellar-org-public"
@@ -72,6 +73,7 @@ routing_strategy = "round-robin"
 health_check_interval_secs = 10
 health_check_timeout_secs = 5
 retry_count = 2
+request_timeout_secs = 30
 
 [[rpc.upstreams]]
 name = "stellar-org-rpc"

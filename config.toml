@@ -7,6 +7,7 @@ routing_strategy = "lowest-latency"
 health_check_interval_secs = 5
 health_check_timeout_secs = 3
 retry_count = 2
+request_timeout_secs = 30
 
 [[horizon.upstreams]]
 name = "stellar-org-public"
@@ -21,6 +22,7 @@ routing_strategy = "round-robin"
 health_check_interval_secs = 5
 health_check_timeout_secs = 3
 retry_count = 2
+request_timeout_secs = 30
 
 [[rpc.upstreams]]
 name = "stellar-org-rpc"

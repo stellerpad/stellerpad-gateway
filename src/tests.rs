@@ -94,6 +94,7 @@ mod integration_tests {
                 health_check_interval_secs: 1,
                 health_check_timeout_secs: 1,
                 retry_count: 1,
+                request_timeout_secs: 30,
             },
             rpc: ServiceConfig {
                 upstreams: vec![UpstreamConfig {
@@ -104,6 +105,7 @@ mod integration_tests {
                 health_check_interval_secs: 1,
                 health_check_timeout_secs: 1,
                 retry_count: 1,
+                request_timeout_secs: 30,
             },
         };
 

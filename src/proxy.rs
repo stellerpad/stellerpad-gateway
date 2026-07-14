@@ -76,7 +76,10 @@ pub async fn proxy_request(
         );
 
         // 3. Build request
-        let mut req_builder = client.request(method.clone(), target_url.clone());
+        let timeout = std::time::Duration::from_secs(gateway.request_timeout_secs);
+        let mut req_builder = client
+            .request(method.clone(), target_url.clone())
+            .timeout(timeout);
 
         // Forward headers, stripping hop-by-hop and updating Host
         for (name, value) in &headers {

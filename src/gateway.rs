@@ -46,6 +46,7 @@ pub struct ServiceGateway {
     pub upstreams: Vec<Arc<UpstreamNode>>,
     pub load_balancer: LoadBalancer,
     pub retry_count: usize,
+    pub request_timeout_secs: u64,
     pub service_name: String,
 }
 
@@ -66,6 +67,7 @@ impl ServiceGateway {
             upstreams,
             load_balancer: LoadBalancer::new(config.routing_strategy.clone()),
             retry_count: config.retry_count,
+            request_timeout_secs: config.request_timeout_secs,
             service_name: service_name.to_string(),
         }
     }

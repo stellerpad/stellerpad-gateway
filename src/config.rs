@@ -26,11 +26,14 @@ pub struct ServiceConfig {
     pub health_check_timeout_secs: u64,
     #[serde(default = "default_retry_count")]
     pub retry_count: usize,
+    #[serde(default = "default_request_timeout")]
+    pub request_timeout_secs: u64,
 }
 
 fn default_health_check_interval() -> u64 { 10 }
 fn default_health_check_timeout() -> u64 { 5 }
 fn default_retry_count() -> usize { 2 }
+fn default_request_timeout() -> u64 { 30 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServerConfig {
