@@ -4,6 +4,7 @@ use crate::load_balancer::LoadBalancer;
 use reqwest::Url;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
 pub struct UpstreamNode {
@@ -13,6 +14,9 @@ pub struct UpstreamNode {
     pub latency_ms: AtomicU64,
     pub failure_count: AtomicUsize,
     pub success_count: AtomicUsize,
+    /// Unix timestamp (seconds) of the most recent health-check result.
+    /// 0 means no check has completed yet.
+    pub last_check_unix_secs: AtomicU64,
 }
 
 impl UpstreamNode {
@@ -24,22 +28,34 @@ impl UpstreamNode {
             latency_ms: AtomicU64::new(u64::MAX), // default high latency until pinged
             failure_count: AtomicUsize::new(0),
             success_count: AtomicUsize::new(0),
+            last_check_unix_secs: AtomicU64::new(0),
         }
     }
 
+    /// Record a successful health-check result.
     pub fn mark_healthy(&self, latency: u64) {
         self.is_healthy.store(true, Ordering::Release);
         self.latency_ms.store(latency, Ordering::Release);
         self.success_count.fetch_add(1, Ordering::Relaxed);
         self.failure_count.store(0, Ordering::Relaxed);
+        self.last_check_unix_secs.store(now_unix_secs(), Ordering::Relaxed);
     }
 
+    /// Record a failed health-check result.
     pub fn mark_unhealthy(&self) {
         self.is_healthy.store(false, Ordering::Release);
         self.latency_ms.store(u64::MAX, Ordering::Release);
         self.failure_count.fetch_add(1, Ordering::Relaxed);
         self.success_count.store(0, Ordering::Relaxed);
+        self.last_check_unix_secs.store(now_unix_secs(), Ordering::Relaxed);
     }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub struct ServiceGateway {

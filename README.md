@@ -36,7 +36,9 @@ Managing separate connections, handling client-side load balancing, checking nod
 * **Continuous Health Monitoring**: Scheduled background checks querying `/health` on Horizon and `getHealth` on Soroban.
 * **Automatic Failover**: Immediate detection of network or status failures, automatically triggering request retries on healthy nodes.
 * **Load Balancing**: Distributes client queries across healthy upstreams, bypassing degraded or syncing nodes.
-* **Observability & Metrics**: Exposes structured logs and standard Prometheus metrics for system telemetry.
+* **Observability & Metrics**: Exposes structured logs (JSON or pretty), Prometheus metrics, OpenTelemetry trace export (OTLP), and a live node health dashboard.
+* **Request Tracing**: Each proxied request emits a structured trace span with service, upstream, method, path, status, latency, and attempt fields.
+* **Upstream Latency Metrics**: Per-upstream histogram of actual response times plus counters for retries and connection errors.
 * **Docker Support**: Provided multi-stage `Dockerfile` and `docker-compose.yml` configurations for deployment.
 * **Production Ready**: Low memory foot-print, TCP connection pooling, client-side timeouts, and CORS capabilities.
 * **Self-Hostable**: Free from external control planes or proprietary licenses, designed for easy local or cloud hosting.
@@ -167,6 +169,35 @@ name = "stellar-org-rpc"
 url = "https://soroban-testnet.stellar.org"
 ```
 
+### Observability Configuration
+
+An optional `[observability]` block controls logging format and OpenTelemetry export. The entire block can be omitted; defaults are shown below.
+
+```toml
+[observability]
+# Log output format.
+# "pretty"  – human-readable, colourised (default, good for local dev).
+# "json"    – structured JSON lines, recommended for production / log aggregators.
+log_format = "pretty"
+
+# OTLP HTTP endpoint to export trace spans to.
+# When omitted, trace export is disabled and spans only appear in the console log.
+# Example targets: OpenTelemetry Collector, Jaeger, Honeycomb, Grafana Cloud.
+# otlp_endpoint = "http://otel-collector:4318"
+
+# service.name attribute attached to every exported span.
+# Defaults to "stellerpad-rpc".
+# service_name = "my-gateway"
+```
+
+#### Environment variable override
+
+The log filter can also be overridden at runtime without touching the config file:
+
+```bash
+RUST_LOG=stellerpad_rpc=debug,tower_http=warn ./target/release/stellerpad-rpc config.toml
+```
+
 ---
 
 ## API Endpoints
@@ -194,6 +225,17 @@ stellerpad_requests_total{method="POST",path="/rpc",service="rpc",status="200"} 
 # HELP stellerpad_upstream_status Health status of the upstream nodes (1 = healthy, 0 = unhealthy)
 # TYPE stellerpad_upstream_status gauge
 stellerpad_upstream_status{service="rpc",upstream_name="stellar-org-rpc"} 1
+# HELP stellerpad_upstream_request_duration_seconds Latency of requests forwarded to upstream nodes
+# TYPE stellerpad_upstream_request_duration_seconds histogram
+stellerpad_upstream_request_duration_seconds_bucket{service="rpc",upstream_name="stellar-org-rpc",le="0.1"} 241
+stellerpad_upstream_request_duration_seconds_sum{service="rpc",upstream_name="stellar-org-rpc"} 38.7
+stellerpad_upstream_request_duration_seconds_count{service="rpc",upstream_name="stellar-org-rpc"} 452
+# HELP stellarpad_upstream_retries_total Total number of upstream failover retries
+# TYPE stellarpad_upstream_retries_total counter
+stellarpad_upstream_retries_total{service="rpc",upstream_name="stellar-org-rpc"} 3
+# HELP stellerpad_upstream_errors_total Total upstream connection/network errors
+# TYPE stellerpad_upstream_errors_total counter
+stellerpad_upstream_errors_total{service="rpc",upstream_name="stellar-org-rpc",error_kind="timeout"} 1
 # HELP stellerpad_uptime_seconds Number of seconds the gateway has been running
 # TYPE stellerpad_uptime_seconds gauge
 stellerpad_uptime_seconds 3600.5
@@ -236,6 +278,12 @@ Returns a diagnostic report detailing the health, measured latency, and query st
   }
 }
 ```
+
+### Node Health Dashboard: `GET /dashboard`
+Returns a live HTML dashboard showing the current health, latency, success/failure counts, and last health-check timestamp for every configured upstream node.
+* **Format**: HTML
+* **Fields shown per node**: name, URL, health badge, latency (ms), success count, failure count, last check (Unix timestamp).
+* Useful for quick visual inspection in a browser. Links to `/status` (JSON) and `/metrics` (Prometheus) are included in the page header.
 
 ---
 
@@ -334,6 +382,17 @@ cargo doc --no-deps --open
   - [ ] Node error rate anomaly detection.
 - **Phase 4: Scaling**
   - [ ] Redis integration to sync state pools across multi-gateway clusters.
+- **Phase 5: Observability**
+  - [x] Structured logging with configurable JSON or pretty format.
+  - [x] Per-request trace spans with structured fields (service, upstream, method, path, status, latency, attempt).
+  - [x] OpenTelemetry OTLP trace export (Jaeger, Honeycomb, Grafana Cloud, OTel Collector).
+  - [x] Upstream latency histogram per node (`stellerpad_upstream_request_duration_seconds`).
+  - [x] Upstream error counter per node and error kind (`stellerpad_upstream_errors_total`).
+  - [x] Failover retry counter (`stellarpad_upstream_retries_total`).
+  - [x] Live HTML node health dashboard at `/dashboard`.
+  - [x] Structured health-check log events with `service`, `upstream`, `healthy`, `latency_ms` fields.
+  - [x] `last_checked` Unix timestamp tracked atomically per upstream node.
+  - [x] Graceful OTel pipeline flush on SIGTERM/SIGINT.
 
 ---
 

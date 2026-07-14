@@ -3,7 +3,7 @@ use crate::metrics::{UPSTREAM_LATENCY, UPSTREAM_STATUS};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 pub fn start_health_checker(state: Arc<GatewayState>) {
     let state_horizon = Arc::clone(&state);
@@ -32,12 +32,20 @@ async fn check_horizon_upstreams(state: &GatewayState) {
         let client = state.http_client.clone();
         tokio::spawn(async move {
             let start = Instant::now();
+
             let health_url = match node.url.join("health") {
                 Ok(url) => url,
                 Err(e) => {
-                    error!("Failed to append '/health' to upstream URL: {}", e);
+                    error!(
+                        service = "horizon",
+                        upstream = %node.name,
+                        error = %e,
+                        "Failed to build health-check URL"
+                    );
                     node.mark_unhealthy();
-                    UPSTREAM_STATUS.with_label_values(&["horizon", &node.name]).set(0.0);
+                    UPSTREAM_STATUS
+                        .with_label_values(&["horizon", &node.name])
+                        .set(0.0);
                     return;
                 }
             };
@@ -55,41 +63,79 @@ async fn check_horizon_upstreams(state: &GatewayState) {
                                     .unwrap_or(false);
 
                                 if is_healthy {
-                                    let latency = start.elapsed().as_millis() as u64;
-                                    node.mark_healthy(latency);
-                                    UPSTREAM_STATUS.with_label_values(&["horizon", &node.name]).set(1.0);
+                                    let latency_ms = start.elapsed().as_millis() as u64;
+                                    node.mark_healthy(latency_ms);
+                                    UPSTREAM_STATUS
+                                        .with_label_values(&["horizon", &node.name])
+                                        .set(1.0);
                                     UPSTREAM_LATENCY
                                         .with_label_values(&["horizon", &node.name])
-                                        .set(latency as f64 / 1000.0);
-                                    return;
-                                } else {
-                                    warn!(
-                                        "Horizon node {} health check returned unhealthy status: {:?}",
-                                        node.name, json.get("status")
+                                        .set(latency_ms as f64 / 1000.0);
+
+                                    info!(
+                                        service = "horizon",
+                                        upstream = %node.name,
+                                        healthy = true,
+                                        latency_ms,
+                                        "Health check passed"
                                     );
+                                    return;
                                 }
+
+                                warn!(
+                                    service = "horizon",
+                                    upstream = %node.name,
+                                    status = ?json.get("status"),
+                                    "Health check returned unhealthy status"
+                                );
                             }
                             Err(e) => {
-                                let err = crate::errors::GatewayError::InvalidUpstreamResponse(format!(
-                                    "Horizon node {} health check returned invalid JSON: {}",
-                                    node.name, e
-                                ));
-                                warn!("{}", err);
+                                let err = crate::errors::GatewayError::InvalidUpstreamResponse(
+                                    format!(
+                                        "Horizon node {} health check returned invalid JSON: {}",
+                                        node.name, e
+                                    ),
+                                );
+                                warn!(
+                                    service = "horizon",
+                                    upstream = %node.name,
+                                    error = %err,
+                                    "Health check response parse error"
+                                );
                             }
                         }
                     } else {
                         warn!(
-                            "Horizon node {} health check returned status code {}",
-                            node.name, status_code
+                            service = "horizon",
+                            upstream = %node.name,
+                            http_status = status_code.as_u16(),
+                            "Health check returned non-2xx status"
                         );
                     }
+
                     node.mark_unhealthy();
-                    UPSTREAM_STATUS.with_label_values(&["horizon", &node.name]).set(0.0);
+                    UPSTREAM_STATUS
+                        .with_label_values(&["horizon", &node.name])
+                        .set(0.0);
+
+                    info!(
+                        service = "horizon",
+                        upstream = %node.name,
+                        healthy = false,
+                        "Health check failed – node marked unhealthy"
+                    );
                 }
                 Err(e) => {
-                    warn!("Horizon node {} health check failed: {}", node.name, e);
+                    warn!(
+                        service = "horizon",
+                        upstream = %node.name,
+                        error = %e,
+                        "Health check request failed"
+                    );
                     node.mark_unhealthy();
-                    UPSTREAM_STATUS.with_label_values(&["horizon", &node.name]).set(0.0);
+                    UPSTREAM_STATUS
+                        .with_label_values(&["horizon", &node.name])
+                        .set(0.0);
                 }
             }
         });
@@ -109,7 +155,13 @@ async fn check_rpc_upstreams(state: &GatewayState) {
                 "method": "getHealth"
             });
 
-            match client.post(node.url.clone()).timeout(timeout_duration).json(&body).send().await {
+            match client
+                .post(node.url.clone())
+                .timeout(timeout_duration)
+                .json(&body)
+                .send()
+                .await
+            {
                 Ok(resp) => {
                     let status_code = resp.status();
                     if status_code.is_success() {
@@ -123,41 +175,79 @@ async fn check_rpc_upstreams(state: &GatewayState) {
                                     .unwrap_or(false);
 
                                 if is_healthy {
-                                    let latency = start.elapsed().as_millis() as u64;
-                                    node.mark_healthy(latency);
-                                    UPSTREAM_STATUS.with_label_values(&["rpc", &node.name]).set(1.0);
+                                    let latency_ms = start.elapsed().as_millis() as u64;
+                                    node.mark_healthy(latency_ms);
+                                    UPSTREAM_STATUS
+                                        .with_label_values(&["rpc", &node.name])
+                                        .set(1.0);
                                     UPSTREAM_LATENCY
                                         .with_label_values(&["rpc", &node.name])
-                                        .set(latency as f64 / 1000.0);
-                                    return;
-                                } else {
-                                    warn!(
-                                        "RPC node {} health check returned unhealthy status: {:?}",
-                                        node.name, json.get("result")
+                                        .set(latency_ms as f64 / 1000.0);
+
+                                    info!(
+                                        service = "rpc",
+                                        upstream = %node.name,
+                                        healthy = true,
+                                        latency_ms,
+                                        "Health check passed"
                                     );
+                                    return;
                                 }
+
+                                warn!(
+                                    service = "rpc",
+                                    upstream = %node.name,
+                                    result = ?json.get("result"),
+                                    "Health check returned unhealthy status"
+                                );
                             }
                             Err(e) => {
-                                let err = crate::errors::GatewayError::InvalidUpstreamResponse(format!(
-                                    "RPC node {} health check returned invalid JSON: {}",
-                                    node.name, e
-                                ));
-                                warn!("{}", err);
+                                let err = crate::errors::GatewayError::InvalidUpstreamResponse(
+                                    format!(
+                                        "RPC node {} health check returned invalid JSON: {}",
+                                        node.name, e
+                                    ),
+                                );
+                                warn!(
+                                    service = "rpc",
+                                    upstream = %node.name,
+                                    error = %err,
+                                    "Health check response parse error"
+                                );
                             }
                         }
                     } else {
                         warn!(
-                            "RPC node {} health check returned status code {}",
-                            node.name, status_code
+                            service = "rpc",
+                            upstream = %node.name,
+                            http_status = status_code.as_u16(),
+                            "Health check returned non-2xx status"
                         );
                     }
+
                     node.mark_unhealthy();
-                    UPSTREAM_STATUS.with_label_values(&["rpc", &node.name]).set(0.0);
+                    UPSTREAM_STATUS
+                        .with_label_values(&["rpc", &node.name])
+                        .set(0.0);
+
+                    info!(
+                        service = "rpc",
+                        upstream = %node.name,
+                        healthy = false,
+                        "Health check failed – node marked unhealthy"
+                    );
                 }
                 Err(e) => {
-                    warn!("RPC node {} health check failed: {}", node.name, e);
+                    warn!(
+                        service = "rpc",
+                        upstream = %node.name,
+                        error = %e,
+                        "Health check request failed"
+                    );
                     node.mark_unhealthy();
-                    UPSTREAM_STATUS.with_label_values(&["rpc", &node.name]).set(0.0);
+                    UPSTREAM_STATUS
+                        .with_label_values(&["rpc", &node.name])
+                        .set(0.0);
                 }
             }
         });
