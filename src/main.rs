@@ -64,6 +64,13 @@ async fn main() {
     // 6. Setup router and middleware
     let app = create_router(state);
 
+    // Add CORS layer allowing DApps/browser clients to query endpoints
+    let cors = tower_http::cors::CorsLayer::new()
+        .allow_origin(tower_http::cors::Any)
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any);
+    let app = app.layer(cors);
+
     // Add logging and timeout middleware if desired
     let app = app.layer(
         tower_http::trace::TraceLayer::new_for_http()
