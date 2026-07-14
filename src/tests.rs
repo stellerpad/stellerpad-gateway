@@ -107,6 +107,7 @@ mod integration_tests {
                 retry_count: 1,
                 request_timeout_secs: 30,
             },
+            observability: Default::default(),
         };
 
         let state = Arc::new(GatewayState::new(&config));

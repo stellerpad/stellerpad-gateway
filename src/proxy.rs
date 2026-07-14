@@ -4,11 +4,14 @@ use axum::{
     response::Response,
 };
 use std::time::Instant;
-use tracing::{info, warn};
+use tracing::{info, instrument, warn};
 
 use crate::errors::GatewayError;
 use crate::gateway::ServiceGateway;
-use crate::metrics::UPSTREAM_REQUESTS_TOTAL;
+use crate::metrics::{
+    UPSTREAM_ERRORS_TOTAL, UPSTREAM_REQUEST_DURATION, UPSTREAM_REQUESTS_TOTAL,
+    UPSTREAM_RETRIES_TOTAL,
+};
 
 const HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
@@ -28,7 +31,6 @@ fn build_target_url(
 ) -> Result<reqwest::Url, GatewayError> {
     let mut url = upstream_url.clone();
 
-    // Upstream URL might have a path (like "/"). We combine it with the relative path.
     let base_path = url.path().trim_end_matches('/');
     let combined_path = format!("{}/{}", base_path, relative_path.trim_start_matches('/'));
     url.set_path(&combined_path);
@@ -40,6 +42,19 @@ fn build_target_url(
     Ok(url)
 }
 
+/// Forward a client request through the gateway's retry/failover loop.
+///
+/// Emits a tracing span for each attempt with structured fields:
+/// `service`, `upstream`, `method`, `path`, `status_code`, `latency_ms`, `attempt`.
+#[instrument(
+    name = "proxy_request",
+    skip(gateway, client, headers, body_bytes),
+    fields(
+        service = %gateway.service_name,
+        http.method = %method,
+        http.path = %relative_path,
+    )
+)]
 pub async fn proxy_request(
     gateway: &ServiceGateway,
     client: &reqwest::Client,
@@ -49,10 +64,10 @@ pub async fn proxy_request(
     headers: HeaderMap,
     body_bytes: axum::body::Bytes,
 ) -> Result<Response, GatewayError> {
-    let mut retries_attempted = 0;
+    let mut retries_attempted: usize = 0;
 
     loop {
-        // 1. Select upstream node
+        // --- 1. Upstream selection -------------------------------------------
         let upstream = match gateway.select_upstream() {
             Ok(u) => u,
             Err(e) => {
@@ -67,21 +82,25 @@ pub async fn proxy_request(
             }
         };
 
-        // 2. Build target URL
+        // --- 2. Build target URL ---------------------------------------------
         let target_url = build_target_url(&upstream.url, relative_path, query)?;
 
         info!(
-            "Proxying request to upstream '{}': {} {}",
-            upstream.name, method, target_url
+            service = %gateway.service_name,
+            upstream = %upstream.name,
+            method = %method,
+            url = %target_url,
+            attempt = retries_attempted + 1,
+            "Proxying request"
         );
 
-        // 3. Build request
+        // --- 3. Build reqwest request ----------------------------------------
         let timeout = std::time::Duration::from_secs(gateway.request_timeout_secs);
         let mut req_builder = client
             .request(method.clone(), target_url.clone())
             .timeout(timeout);
 
-        // Forward headers, stripping hop-by-hop and updating Host
+        // Forward headers, stripping hop-by-hop and rewriting Host.
         for (name, value) in &headers {
             let name_str = name.as_str().to_lowercase();
             if HOP_BY_HOP_HEADERS.contains(&name_str.as_str()) {
@@ -98,51 +117,76 @@ pub async fn proxy_request(
             req_builder = req_builder.header(name.clone(), value.clone());
         }
 
-        // Set request body
         req_builder = req_builder.body(body_bytes.clone());
 
         let start_time = Instant::now();
 
-        // 4. Send request
+        // --- 4. Send request -------------------------------------------------
         match req_builder.send().await {
             Ok(resp) => {
                 let status = resp.status();
+                let elapsed = start_time.elapsed();
+                let elapsed_secs = elapsed.as_secs_f64();
+                let elapsed_ms = elapsed.as_millis() as u64;
 
-                // If upstream returns server error (502, 503, 504), and we have retries left, failover!
+                // Failover on gateway-error status codes when retries remain.
                 if (status == StatusCode::BAD_GATEWAY
                     || status == StatusCode::SERVICE_UNAVAILABLE
                     || status == StatusCode::GATEWAY_TIMEOUT)
                     && retries_attempted < gateway.retry_count
                 {
                     warn!(
-                        "Upstream '{}' returned status {} (attempt {}/{}). Retrying on next healthy node.",
-                        upstream.name,
-                        status,
-                        retries_attempted + 1,
-                        gateway.retry_count + 1
+                        service = %gateway.service_name,
+                        upstream = %upstream.name,
+                        status = status.as_u16(),
+                        attempt = retries_attempted + 1,
+                        max_attempts = gateway.retry_count + 1,
+                        latency_ms = elapsed_ms,
+                        "Upstream returned error status; retrying on next healthy node"
                     );
 
-                    // Mark node unhealthy reactively
                     upstream.mark_unhealthy();
                     UPSTREAM_REQUESTS_TOTAL
-                        .with_label_values(&[&gateway.service_name, &upstream.name, status.as_str()])
+                        .with_label_values(&[
+                            &gateway.service_name,
+                            &upstream.name,
+                            status.as_str(),
+                        ])
+                        .inc();
+                    UPSTREAM_REQUEST_DURATION
+                        .with_label_values(&[&gateway.service_name, &upstream.name])
+                        .observe(elapsed_secs);
+                    UPSTREAM_RETRIES_TOTAL
+                        .with_label_values(&[&gateway.service_name, &upstream.name])
                         .inc();
 
                     retries_attempted += 1;
                     continue;
                 }
 
-                // Success or terminal error status returned. Track metrics
-                let elapsed = start_time.elapsed();
-                info!("Upstream '{}' request completed in {:?}", upstream.name, elapsed);
-                UPSTREAM_REQUESTS_TOTAL
-                    .with_label_values(&[&gateway.service_name, &upstream.name, status.as_str()])
-                    .inc();
+                // Success (or terminal non-5xx error) – record and return.
+                info!(
+                    service = %gateway.service_name,
+                    upstream = %upstream.name,
+                    status = status.as_u16(),
+                    latency_ms = elapsed_ms,
+                    "Upstream request completed"
+                );
 
-                // Convert reqwest Response to Axum Response
+                UPSTREAM_REQUESTS_TOTAL
+                    .with_label_values(&[
+                        &gateway.service_name,
+                        &upstream.name,
+                        status.as_str(),
+                    ])
+                    .inc();
+                UPSTREAM_REQUEST_DURATION
+                    .with_label_values(&[&gateway.service_name, &upstream.name])
+                    .observe(elapsed_secs);
+
+                // Build Axum response from reqwest response.
                 let mut response_builder = Response::builder().status(status.as_u16());
 
-                // Copy headers, stripping hop-by-hop headers
                 if let Some(headers_mut) = response_builder.headers_mut() {
                     for (name, value) in resp.headers() {
                         let name_str = name.as_str().to_lowercase();
@@ -153,7 +197,6 @@ pub async fn proxy_request(
                     }
                 }
 
-                // Stream the response body
                 let body = Body::from_stream(resp.bytes_stream());
                 let response = response_builder.body(body).map_err(|e| {
                     GatewayError::Internal(format!("Failed to build response body: {}", e))
@@ -163,27 +206,41 @@ pub async fn proxy_request(
             }
             Err(e) => {
                 let elapsed = start_time.elapsed();
+                let elapsed_ms = elapsed.as_millis() as u64;
+
+                let error_kind = if e.is_timeout() { "timeout" } else { "connection" };
+
                 warn!(
-                    "Request to upstream '{}' failed after {:?}: {} (attempt {}/{}).",
-                    upstream.name,
-                    elapsed,
-                    e,
-                    retries_attempted + 1,
-                    gateway.retry_count + 1
+                    service = %gateway.service_name,
+                    upstream = %upstream.name,
+                    error = %e,
+                    error_kind,
+                    latency_ms = elapsed_ms,
+                    attempt = retries_attempted + 1,
+                    max_attempts = gateway.retry_count + 1,
+                    "Upstream request failed"
                 );
 
-                // Mark node unhealthy reactively
                 upstream.mark_unhealthy();
                 UPSTREAM_REQUESTS_TOTAL
                     .with_label_values(&[&gateway.service_name, &upstream.name, "error"])
                     .inc();
+                UPSTREAM_REQUEST_DURATION
+                    .with_label_values(&[&gateway.service_name, &upstream.name])
+                    .observe(elapsed.as_secs_f64());
+                UPSTREAM_ERRORS_TOTAL
+                    .with_label_values(&[&gateway.service_name, &upstream.name, error_kind])
+                    .inc();
 
                 if retries_attempted < gateway.retry_count {
+                    UPSTREAM_RETRIES_TOTAL
+                        .with_label_values(&[&gateway.service_name, &upstream.name])
+                        .inc();
                     retries_attempted += 1;
                     continue;
                 }
 
-                // Retries exhausted
+                // All retries exhausted.
                 if e.is_timeout() {
                     return Err(GatewayError::UpstreamTimeout(format!(
                         "Upstream '{}' timed out: {}",

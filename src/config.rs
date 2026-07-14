@@ -2,6 +2,34 @@ use serde::Deserialize;
 use std::path::Path;
 use std::fs;
 
+/// Log output format.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    /// Human-readable, colour-annotated output (default for local dev).
+    #[default]
+    Pretty,
+    /// Machine-readable JSON – recommended for production / log aggregators.
+    Json,
+}
+
+/// Optional `[observability]` configuration block.
+/// All fields are optional; the block itself may be omitted entirely.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ObservabilityConfig {
+    /// Log output format: "pretty" (default) or "json".
+    #[serde(default)]
+    pub log_format: LogFormat,
+
+    /// OpenTelemetry OTLP endpoint (e.g. "http://otel-collector:4318").
+    /// When absent, OTLP export is disabled and only console tracing is active.
+    pub otlp_endpoint: Option<String>,
+
+    /// `service.name` resource attribute sent with every span.
+    /// Defaults to "stellerpad-rpc".
+    pub service_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum RoutingStrategy {
@@ -51,6 +79,9 @@ pub struct Config {
     pub server: ServerConfig,
     pub horizon: ServiceConfig,
     pub rpc: ServiceConfig,
+    /// Optional observability settings. Omitting the block is valid.
+    #[serde(default)]
+    pub observability: ObservabilityConfig,
 }
 
 impl Config {
