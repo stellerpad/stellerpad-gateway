@@ -97,6 +97,7 @@ impl GatewayState {
         let http_client = reqwest::Client::builder()
             .pool_idle_timeout(std::time::Duration::from_secs(30))
             .pool_max_idle_per_host(32)
+            .connect_timeout(std::time::Duration::from_secs(5))
             .build()
             .expect("Failed to build HTTP client");
 
