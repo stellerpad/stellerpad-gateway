@@ -1,7 +1,8 @@
 use once_cell::sync::Lazy;
+use std::time::Instant;
 use prometheus::{
-    register_gauge_vec, register_histogram_vec, register_int_counter_vec, GaugeVec, HistogramVec,
-    IntCounterVec,
+    register_gauge, register_gauge_vec, register_histogram_vec, register_int_counter_vec, Gauge,
+    GaugeVec, HistogramVec, IntCounterVec,
 };
 
 pub static HTTP_REQUESTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
@@ -50,8 +51,23 @@ pub static UPSTREAM_REQUESTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     .unwrap()
 });
 
+pub static UPTIME_SECONDS: Lazy<Gauge> = Lazy::new(|| {
+    register_gauge!(
+        "stellerpad_uptime_seconds",
+        "Number of seconds the gateway has been running"
+    )
+    .unwrap()
+});
+
+static PROCESS_START_TIME: Lazy<Instant> = Lazy::new(Instant::now);
+
 pub fn gather() -> String {
     use prometheus::Encoder;
+
+    // Update the uptime gauge dynamically on gather
+    let uptime = PROCESS_START_TIME.elapsed().as_secs_f64();
+    UPTIME_SECONDS.set(uptime);
+
     let encoder = prometheus::TextEncoder::new();
     let metric_families = prometheus::gather();
     let mut buffer = Vec::new();
