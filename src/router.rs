@@ -1,7 +1,7 @@
 use axum::{
     body::Bytes,
     extract::State,
-    http::{HeaderMap, Method, Uri},
+    http::{HeaderMap, Method, Uri, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, get},
     Json, Router,
@@ -195,7 +195,7 @@ async fn rpc_proxy_handler(
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Response, GatewayError> {
+) -> Response {
     let start = Instant::now();
     let path = uri.path().to_string();
 
@@ -207,7 +207,7 @@ async fn rpc_proxy_handler(
         "/",
         uri.query(),
         headers,
-        body,
+        body.clone(),
     )
     .await;
 
@@ -223,5 +223,29 @@ async fn rpc_proxy_handler(
         .with_label_values(&["rpc"])
         .observe(start.elapsed().as_secs_f64());
 
-    res
+    match res {
+        Ok(response) => response,
+        Err(err) => {
+            let request_id = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|val| val.get("id").cloned())
+                .unwrap_or(serde_json::Value::Null);
+
+            let rpc_err_body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {
+                    "code": -32603,
+                    "message": format!("StellerPad RPC Gateway Error: {}", err)
+                }
+            });
+
+            (
+                StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                Json(rpc_err_body),
+            )
+                .into_response()
+        }
+    }
 }

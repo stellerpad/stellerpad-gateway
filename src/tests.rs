@@ -113,7 +113,7 @@ mod integration_tests {
         crate::health::start_health_checker(Arc::clone(&state));
         tokio::time::sleep(Duration::from_millis(500)).await;
 
-        let app = create_router(state);
+        let app = create_router(state.clone());
 
         // 4. Test Local /health
         let response = app
@@ -207,5 +207,31 @@ mod integration_tests {
             .unwrap();
         let res_json: Value = serde_json::from_slice(&body_bytes).unwrap();
         assert_eq!(res_json["result"]["hello"], "world");
+
+        // 9. Test Proxy RPC Gateway Error (exhast all upstreams and check JSON-RPC error mapping)
+        state.rpc.upstreams[0].mark_unhealthy();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/rpc")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","method":"getLatestLedger","id":42}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let res_json: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(res_json["jsonrpc"], "2.0");
+        assert_eq!(res_json["id"], 42);
+        assert_eq!(res_json["error"]["code"], -32603);
+        assert!(res_json["error"]["message"].as_str().unwrap().contains("No healthy upstreams"));
     }
 }
